@@ -1,0 +1,14 @@
+# Package traits — abuse
+# Side-scrolling action game; SDL2 port, real-time rendering, Lisp scripting, old C++ code.
+workload_profileable=no
+loop_heavy=yes
+threads_self_managed=no
+alias_clean=no
+alignment_clean=yes
+strict_fp=no
+mp_candidate=no
+large_locality_sensitive=no
+vis_beneficial=no
+cross_compile=yes
+hot_paths=yes
+expected_outputs=binary,data

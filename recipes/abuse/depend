@@ -1,0 +1,13 @@
+P SSTlsolc  POSIX compatibility library
+P SSTsdl2   Simple DirectMedia Layer 2
+P SSTsdm    SDL2_mixer audio library
+# Transitive deps the cross linker walks via DT_NEEDED chains of the
+# above libraries (libSDL2.so → libsparc_fb.so → libdga via
+# libx11compat stub; libSDL2_mixer.so → libfreetype.so → libz +
+# libpng). After audit Tier 2 dropped -Wl,--allow-shlib-undefined,
+# every transitive dep must be explicit in the depend file so the
+# per-pkg sysroot gets staged before the cross link.
+P SSTspfb   SPARC framebuffer library (transitive via SDL2 SPARCFB driver)
+P SSTft2    FreeType 2 (transitive via SDL2_mixer fluidsynth soundfont rendering)
+P SSTzlib   zlib compression library (transitive via freetype)
+P SSTlpng   PNG reference library (transitive via freetype)
