@@ -1,0 +1,326 @@
+--- a/src/sdlport/video.cpp
++++ b/src/sdlport/video.cpp
+@@ -32,6 +32,11 @@
+ #include "setup.h"
+ #include "errorui.h"
+ 
++#ifdef SST_XSUN_INDEXED
++#include "SDL_syswm.h"
++#include <X11/Xutil.h>
++#endif
++
+ SDL_Window *window = NULL;
+ SDL_Renderer *renderer = NULL;
+ SDL_Surface *surface = NULL;
+@@ -46,6 +51,94 @@
+ 
+ void calculate_mouse_scaling();
+ 
++#ifdef SST_XSUN_INDEXED
++// Xsun's PseudoColor window needs an indexed image and its matching palette.
++// SDL's software renderer cannot blit the game's RGB texture to INDEX8.
++static Display *indexed_display;
++static Window indexed_window;
++static Visual *indexed_visual;
++static Colormap indexed_colormap;
++static Colormap previous_colormap;
++static GC indexed_gc;
++static XImage *indexed_image;
++
++static bool open_indexed_window()
++{
++    if (SDL_GetWindowPixelFormat(window) != SDL_PIXELFORMAT_INDEX8)
++        return false;
++
++    SDL_SysWMinfo info;
++    SDL_VERSION(&info.version);
++    if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_X11)
++        return false;
++
++    Display *display = info.info.x11.display;
++    Window xid = info.info.x11.window;
++    XWindowAttributes attributes;
++    if (!XGetWindowAttributes(display, xid, &attributes) ||
++        attributes.depth != 8 || attributes.visual->c_class != PseudoColor)
++        return false;
++
++    indexed_display = display;
++    indexed_window = xid;
++    indexed_visual = attributes.visual;
++    previous_colormap = attributes.colormap;
++    indexed_colormap = XCreateColormap(display, attributes.root, indexed_visual, AllocAll);
++    indexed_gc = XCreateGC(display, xid, 0, NULL);
++    XSetWindowColormap(display, xid, indexed_colormap);
++    XInstallColormap(display, indexed_colormap);
++    return true;
++}
++
++static SDL_Rect indexed_viewport(int width, int height)
++{
++    const int logical_height = xres == 320 && yres == 200 ? 240 : yres;
++    SDL_Rect rect = {0, 0, width, height};
++    if (width * logical_height > height * xres) {
++        rect.w = height * xres / logical_height;
++        rect.x = (width - rect.w) / 2;
++    } else {
++        rect.h = width * logical_height / xres;
++        rect.y = (height - rect.h) / 2;
++    }
++    return rect;
++}
++
++static void present_indexed_window()
++{
++    int width, height;
++    SDL_GetWindowSize(window, &width, &height);
++    if (width <= 0 || height <= 0)
++        return;
++
++    if (!indexed_image || indexed_image->width != width || indexed_image->height != height) {
++        if (indexed_image)
++            XDestroyImage(indexed_image);
++        indexed_image = XCreateImage(indexed_display, indexed_visual, 8, ZPixmap,
++                                     0, NULL, width, height, 32, 0);
++        if (indexed_image && indexed_image->bits_per_pixel == 8)
++            indexed_image->data = static_cast<char *>(calloc(height, indexed_image->bytes_per_line));
++        if (!indexed_image || !indexed_image->data) {
++            show_startup_error("Video : Unable to allocate an indexed X11 image");
++            exit(1);
++        }
++    }
++
++    const SDL_Rect rect = indexed_viewport(width, height);
++    const Uint8 *pixels = static_cast<const Uint8 *>(surface->pixels);
++    memset(indexed_image->data, 0, height * indexed_image->bytes_per_line);
++    for (int y = 0; y < rect.h; ++y) {
++        const Uint8 *row = pixels + (y * surface->h / rect.h) * surface->pitch;
++        char *dest = indexed_image->data + (rect.y + y) * indexed_image->bytes_per_line + rect.x;
++        for (int x = 0; x < rect.w; ++x)
++            dest[x] = row[x * surface->w / rect.w];
++    }
++    XPutImage(indexed_display, indexed_window, indexed_gc, indexed_image,
++              0, 0, 0, 0, width, height);
++    XFlush(indexed_display);
++}
++#endif
++
+ //
+ // set_mode()
+ // Set the video mode
+@@ -78,17 +171,22 @@
+         show_startup_error("Video : Unable to create window : %s", SDL_GetError());
+         exit(1);
+     }
+-    renderer = SDL_CreateRenderer(window, -1, flags.software ? SDL_RENDERER_SOFTWARE : SDL_RENDERER_ACCELERATED);
+-    if (renderer == NULL)
+-    {
+-        show_startup_error("Video : Unable to create renderer : %s", SDL_GetError());
+-        exit(1);
+-    }
+-    if (xres == 320 && yres == 200) {
+-        // Lie. This fixes the aspect ratio for us.
+-        SDL_RenderSetLogicalSize(renderer, 320, 240);
+-    } else {
+-        SDL_RenderSetLogicalSize(renderer, xres, yres);
++#ifdef SST_XSUN_INDEXED
++    if (!open_indexed_window())
++#endif
++    {
++        renderer = SDL_CreateRenderer(window, -1, flags.software ? SDL_RENDERER_SOFTWARE : SDL_RENDERER_ACCELERATED);
++        if (renderer == NULL)
++        {
++            show_startup_error("Video : Unable to create renderer : %s", SDL_GetError());
++            exit(1);
++        }
++        if (xres == 320 && yres == 200) {
++            // Lie. This fixes the aspect ratio for us.
++            SDL_RenderSetLogicalSize(renderer, 320, 240);
++        } else {
++            SDL_RenderSetLogicalSize(renderer, xres, yres);
++        }
+     }
+ 
+     // Create the screen image
+@@ -112,30 +210,37 @@
+         show_startup_error("Video : Unable to create 8-bit surface: %s", SDL_GetError());
+         exit(1);
+     }
+-    // Create our surface for the OpenGL texture
+-    screen = SDL_CreateRGBSurface(0, xres, yres, 32, 0, 0, 0, 0);
+-    if (screen == NULL)
+-    {
+-        show_startup_error("Video : Unable to create 32-bit surface: %s", SDL_GetError());
+-        exit(1);
+-    }
+-    // And create our OpenGL texture
+-    texture = SDL_CreateTexture(renderer,
+-        SDL_PIXELFORMAT_ARGB8888,
+-        SDL_TEXTUREACCESS_STREAMING,
+-        xres, yres);
+-    if (texture == NULL)
+-    {
+-        show_startup_error("Video : Unable to create texture: %s", SDL_GetError());
+-        exit(1);
+-    }
+-
+-    SDL_DisplayMode mode;
+-    SDL_GetWindowDisplayMode(window, &mode);
+-    SDL_RendererInfo rendererInfo;
+-    SDL_GetRendererInfo(renderer, &rendererInfo);
+-    printf("Video : %dx%d %dbpp (renderer: %s)\n", mode.w, mode.h,
+-        SDL_BITSPERPIXEL(mode.format), rendererInfo.name);
++#ifdef SST_XSUN_INDEXED
++    if (indexed_display)
++        SDL_Log("Video: X11 indexed presentation");
++    else
++#endif
++    {
++        // Create our surface for the OpenGL texture
++        screen = SDL_CreateRGBSurface(0, xres, yres, 32, 0, 0, 0, 0);
++        if (screen == NULL)
++        {
++            show_startup_error("Video : Unable to create 32-bit surface: %s", SDL_GetError());
++            exit(1);
++        }
++        // And create our OpenGL texture
++        texture = SDL_CreateTexture(renderer,
++            SDL_PIXELFORMAT_ARGB8888,
++            SDL_TEXTUREACCESS_STREAMING,
++            xres, yres);
++        if (texture == NULL)
++        {
++            show_startup_error("Video : Unable to create texture: %s", SDL_GetError());
++            exit(1);
++        }
++
++        SDL_DisplayMode mode;
++        SDL_GetWindowDisplayMode(window, &mode);
++        SDL_RendererInfo rendererInfo;
++        SDL_GetRendererInfo(renderer, &rendererInfo);
++        printf("Video : %dx%d %dbpp (renderer: %s)\n", mode.w, mode.h,
++            SDL_BITSPERPIXEL(mode.format), rendererInfo.name);
++    }
+ 
+     // Grab and hide the mouse cursor
+     SDL_ShowCursor(0);
+@@ -155,6 +260,18 @@
+ 
+ void calculate_mouse_scaling()
+ {
++#ifdef SST_XSUN_INDEXED
++    if (indexed_display) {
++        int width, height;
++        SDL_GetWindowSize(window, &width, &height);
++        SDL_Rect rect = indexed_viewport(width, height);
++        mouse_xscale = (rect.w << 16) / xres;
++        mouse_yscale = (rect.h << 16) / yres;
++        mouse_xpad = rect.x;
++        mouse_ypad = rect.y;
++        return;
++    }
++#endif
+     // We need to determine the appropriate mouse scaling.
+     SDL_Rect viewport;
+     float scale_x, scale_y;
+@@ -179,6 +296,17 @@
+ //
+ void close_graphics()
+ {
++#ifdef SST_XSUN_INDEXED
++    if (indexed_display) {
++        if (indexed_image)
++            XDestroyImage(indexed_image);
++        XSetWindowColormap(indexed_display, indexed_window, previous_colormap);
++        XFreeColormap(indexed_display, indexed_colormap);
++        XFreeGC(indexed_display, indexed_gc);
++        indexed_image = NULL;
++        indexed_display = NULL;
++    }
++#endif
+     if(lastl)
+         delete lastl;
+     lastl = NULL;
+@@ -301,6 +429,20 @@
+     }
+     SDL_SetPaletteColors(surface->format->palette, colors, 0, ncolors);
+ 
++#ifdef SST_XSUN_INDEXED
++    if (indexed_display) {
++        XColor entries[256];
++        for (int i = 0; i < ncolors; ++i) {
++            entries[i].pixel = i;
++            entries[i].red = colors[i].r * 257;
++            entries[i].green = colors[i].g * 257;
++            entries[i].blue = colors[i].b * 257;
++            entries[i].flags = DoRed | DoGreen | DoBlue;
++        }
++        XStoreColors(indexed_display, indexed_colormap, entries, ncolors);
++    }
++#endif
++
+     // Now redraw the surface
+     update_window_done();
+ }
+@@ -317,6 +459,12 @@
+ 
+ void update_window_done()
+ {
++#ifdef SST_XSUN_INDEXED
++    if (indexed_display) {
++        present_indexed_window();
++        return;
++    }
++#endif
+     // Convert to match the OpenGL texture
+     SDL_BlitSurface(surface, NULL, screen, NULL);
+     // Copy over to the OpenGL texture
+--- a/src/sdlport/setup.cpp
++++ b/src/sdlport/setup.cpp
+@@ -42,6 +42,10 @@
+ #include "keys.h"
+ #include "setup.h"
+ #include "errorui.h"
++
++#ifdef SST_XSUN_INDEXED
++#include <X11/Xlib.h>
++#endif
+ 
+ flags_struct flags;
+ keys_struct keys;
+@@ -376,12 +380,36 @@
+     // Display our name and version
+     printf( "%s %s\n", PACKAGE_NAME, PACKAGE_VERSION );
+ 
++#ifdef SST_XSUN_INDEXED
++    // SDL can otherwise select an 8-bit DirectColor visual on Xsun.
++    const char *driver = SDL_getenv("SDL_VIDEODRIVER");
++    Display *display = NULL;
++    if ((!driver || !SDL_strcmp(driver, "x11")) &&
++        !SDL_getenv("SDL_VIDEO_X11_VISUALID") &&
++        !SDL_getenv("SDL_VIDEO_X11_WINDOW_VISUALID")) {
++        display = XOpenDisplay(NULL);
++        if (display) {
++            const int screen = DefaultScreen(display);
++            Visual *visual = DefaultVisual(display, screen);
++            if (DefaultDepth(display, screen) == 8 && visual->c_class == PseudoColor) {
++                char id[32];
++                SDL_snprintf(id, sizeof(id), "%lu", XVisualIDFromVisual(visual));
++                SDL_setenv("SDL_VIDEO_X11_VISUALID", id, 0);
++            }
++        }
++    }
++#endif
++
+     // Initialize SDL with video and audio support
+     if( SDL_Init( SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER ) < 0 )
+     {
+         show_startup_error( "Unable to initialize SDL : %s\n", SDL_GetError() );
+         exit( 1 );
+     }
++#ifdef SST_XSUN_INDEXED
++    if (display)
++        XCloseDisplay(display);
++#endif
+     atexit( SDL_Quit );
+ 
+     // Set the savegame directory

@@ -17,6 +17,8 @@ build_abuse() {
     verify_sha256 "${SOURCES}/abuse-${VERSION}.tar.gz" "${SHA256}"
     cd "$WORK" && tar xf "${SOURCES}/abuse-${VERSION}.tar.gz"
 
+    (cd "${source_directory}" && patch -p1 < "${PACKAGES_DIR}/abuse/xsun-indexed.patch") || return 1
+
     mkdir -p "${build_directory}"
     cd "${build_directory}"
 
@@ -30,7 +32,7 @@ build_abuse() {
     local hot_path_extra
     hot_path_extra="$(hot_path_cflags_for abuse)"
     local abuse_cflags="${COMMON_CFLAGS} ${COMMON_CPPFLAGS}${hot_path_extra:+ ${hot_path_extra}}"
-    local abuse_cxxflags="${abuse_cflags} -fpermissive -U__STRICT_ANSI__"
+    local abuse_cxxflags="${abuse_cflags} -fpermissive -U__STRICT_ANSI__ -DSST_XSUN_INDEXED -isystem ${SYSROOT}/usr/openwin/include"
 
     log "  Configuring abuse with cmake..."
     # Keep separately licensed music and sound effects out of the package.
@@ -64,7 +66,7 @@ build_abuse() {
     # patch lines that invoke gcc/g++ (executable links, not archive
     # creation).
     for link_txt_file in $(find "${build_directory}" -name "link.txt"); do
-        sed -i '/gcc\|g++/ s|$| -lsolcompat -lm -lsocket -lnsl|' "${link_txt_file}"
+        sed -i "/gcc\|g++/ s|$| -lsolcompat -lm -lsocket -lnsl -L${SYSROOT}/usr/openwin/lib -lX11|" "${link_txt_file}"
     done
     log "  Patched executable link.txt files: appended -lsolcompat -lm -lsocket -lnsl"
 
