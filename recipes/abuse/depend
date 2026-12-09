@@ -7,7 +7,7 @@ P SSTsdm    SDL2_mixer audio library
 # libpng). After audit Tier 2 dropped -Wl,--allow-shlib-undefined,
 # every transitive dep must be explicit in the depend file so the
 # per-pkg sysroot gets staged before the cross link.
-P SSTspfb   SPARC framebuffer library (transitive via SDL2 SPARCFB driver)
+P SSTsphw   SPARC hardware interfaces
 P SSTft2    FreeType 2 (transitive via SDL2_mixer fluidsynth soundfont rendering)
 P SSTzlib   zlib compression library (transitive via freetype)
 P SSTlpng   PNG reference library (transitive via freetype)
