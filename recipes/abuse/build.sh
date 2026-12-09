@@ -4,10 +4,6 @@ UPSTREAM_REF="be3f22ea777e657bf171c68d94da8b481975c9e1"
 URL="https://codeload.github.com/Xenoveritas/abuse/tar.gz/${UPSTREAM_REF}"
 SHA256="1431a04c049607bb2fe8bce73f7096fa5fa106bd3445c4d50c27dc9e812ab814"
 
-# Sound effects from abuse.zoy.org (Bobby Prince shareware SFX)
-SFX_URL="http://abuse.zoy.org/raw-attachment/wiki/download/abuse-sfx-2.00.tar.gz"
-SFX_SHA256="042af3e5ae2b0d402593d375c31d643d91da9e83180e8971d563c0878f570c60"
-
 build_abuse() {
     banner "Building: abuse ${VERSION}"
     local staging_destination="${STAGING}/abuse"
@@ -20,30 +16,6 @@ build_abuse() {
     download "${URL}" "${SOURCES}/abuse-${VERSION}.tar.gz"
     verify_sha256 "${SOURCES}/abuse-${VERSION}.tar.gz" "${SHA256}"
     cd "$WORK" && tar xf "${SOURCES}/abuse-${VERSION}.tar.gz"
-
-    # Download and inject sound effects into source tree
-    download "${SFX_URL}" "${SOURCES}/abuse-sfx-2.00.tar.gz"
-    verify_sha256 "${SOURCES}/abuse-sfx-2.00.tar.gz" "${SFX_SHA256}"
-    cd "$WORK" && tar xf "${SOURCES}/abuse-sfx-2.00.tar.gz"
-    cp -r "${WORK}/abuse-sfx-2.00.orig/sfx" "${source_directory}/data/"
-    log "  Injected SFX data into source tree"
-
-    # The abuse-sfx-2.00 shareware pack has flat sfx/*.wav files.  The
-    # upstream Xenoveritas CMakeLists.txt also installs sfx/voice/*.wav
-    # (17 AI voice-cue files) which only ship with the commercial data,
-    # not the shareware pack.  When sfx/ exists the install block
-    # unconditionally enumerates voice/*.wav and aborts at install time
-    # with "file INSTALL cannot find .../sfx/voice/aimsave.wav".
-    # Create zero-byte voice stubs so install succeeds; the game falls
-    # through silently when voice files are empty/missing at runtime.
-    local voice_dir="${source_directory}/data/sfx/voice"
-    mkdir -p "${voice_dir}"
-    for voice_file in aimsave ammosave ladder_1 ownsave platfo_1 poweru_1 \
-                      savesave spaceb_1 spcbr1 spcbr2 starts_1 statio_1 \
-                      switch_1 switch_2 telepo_1 wallss_1 weapon_1; do
-        : > "${voice_dir}/${voice_file}.wav"
-    done
-    log "  Stubbed 17 zero-byte voice .wav files (commercial-only data)"
 
     mkdir -p "${build_directory}"
     cd "${build_directory}"
@@ -61,6 +33,7 @@ build_abuse() {
     local abuse_cxxflags="${abuse_cflags} -fpermissive -U__STRICT_ANSI__"
 
     log "  Configuring abuse with cmake..."
+    # Keep separately licensed music and sound effects out of the package.
     cmake \
         -DCMAKE_SYSTEM_NAME=SunOS \
         -DCMAKE_C_COMPILER="${CC}" \
@@ -75,6 +48,7 @@ build_abuse() {
         -DCMAKE_CXX_FLAGS="${abuse_cxxflags}" \
         -DCMAKE_EXE_LINKER_FLAGS="${COMMON_LDFLAGS} ${COMMON_LIBS}" \
         -DHAVE_NETWORK=OFF \
+        -DIGNORE_NONFREE=ON \
         "${source_directory}" \
         > "${LOGS}/abuse-cmake.log" 2>&1 \
     || { log "  abuse cmake FAILED:"; tail -50 "${LOGS}/abuse-cmake.log"; return 1; }
